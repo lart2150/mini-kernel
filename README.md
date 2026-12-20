@@ -150,6 +150,8 @@ MIPS binutils (`apt install binutils-mips-linux-gnu`) and, for `ptype.sh`, `gdb-
 | `mod/gpiowatch/` | read-only GPIO change logger: 10 ms sampling of all GIO/GIO_AON DATA+IODIR, `cat /proc/gpiowatch` (ring of changes + per-pin counts), `ignore=` TiVo pins (default 72 = Ethernet-activity pad) |
 | `mod/ledblink/` | blinks the front LED (TiVo GPIO 6) through TiVo's exported `gpioSet` (needs gpio.ko), then restores it |
 | `mod/mocainfo/` | prints the `bmoca.0` platform data (chip, MoCA hw_rev/band, MAC, 3450 wiring, core window). Touches no MoCA hardware (the core is clock-gated while off) |
+| `mod/uartsniff/` | passive byte logger for one 8250 UART (default ttyS1 = UARTB, the Mini's serial-crypto link): wraps the port's `serial_in`/`serial_out`; `cat /proc/uartsniff > cap.bin` (raw records), decode with `tools/uartb_decode.py` (echo removal, SOH/STX/ETX/EOT framing with DLE escapes, Adler checksum) |
+| `mod/uartdump/` | exports an already-loaded uartsniff's ring via kallsyms (`uartsniff:ring`), used to rescue a capture without reloading |
 
 The analysis tools use the device kernel unpacked in the tivo-image repo
 (`mini/te4-21.11.1/kernel/{Image,kallsyms.txt}`, stock modules under
