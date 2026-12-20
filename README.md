@@ -144,6 +144,8 @@ MIPS binutils (`apt install binutils-mips-linux-gnu`) and, for `ptype.sh`, `gdb-
 | `mod/hello/` | smoke-test module |
 | `mod/probe/` | layout smoke test: prints task_struct / net_device / request_queue fields to compare with /proc, /sys |
 | `mod/spinor/` | raw **read-only** SPI NOR access via HIF_MSPI (no SPI/MTD in the kernel): `/proc/spinor` image, `/proc/spinor_info` regs + JEDEC/SR/SFDP. Mini: Spansion `01 40 14`, 1 MiB, identical to the /dev/mem boot-window dump |
+| `mod/peek/` | read-only register / kernel-memory peek: `echo "<phys> <nwords>" > /proc/peek` (0x10000000-0x10ffffff) or `echo "sym <name> <n>"`; `/proc/uarts` decodes UARTA/B/C, pinmux, UART router |
+| `mod/ptrace/` | **restores ptrace(2)**: TiVo built `sys_ptrace` as `return -EPERM` (all other ptrace code is stock and intact); module = stock 3.3 `sys_ptrace`/`ptrace_attach`/`ptrace_traceme` on the kernel helpers (kallsyms), swapped into `sys_call_table[4026]`. strace (incl. `-p`, `-f`) and gdbserver work |
 
 The analysis tools use the device kernel unpacked in the tivo-image repo
 (`mini/te4-21.11.1/kernel/{Image,kallsyms.txt}`, stock modules under
