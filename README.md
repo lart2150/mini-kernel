@@ -149,6 +149,7 @@ MIPS binutils (`apt install binutils-mips-linux-gnu`) and, for `ptype.sh`, `gdb-
 | `mod/bsc/` | read-only I2C on the four BSC controllers: `echo "scan d" > /proc/bsc`, `"read d 70 00 4"`, `"rd b 50 16"`; BSCA (HDMI DDC, Nexus) needs `a!`. Mini: BSCD has the BCM3450 (@0x70, ID 0x3450); BSCA gives the TV/sink EDID @0x50; BSCB/BSCC unwired |
 | `mod/gpiowatch/` | read-only GPIO change logger: 10 ms sampling of all GIO/GIO_AON DATA+IODIR, `cat /proc/gpiowatch` (ring of changes + per-pin counts), `ignore=` TiVo pins (default 72 = Ethernet-activity pad) |
 | `mod/ledblink/` | blinks the front LED (TiVo GPIO 6) through TiVo's exported `gpioSet` (needs gpio.ko), then restores it |
+| `mod/mocainfo/` | prints the `bmoca.0` platform data (chip, MoCA hw_rev/band, MAC, 3450 wiring, core window). Touches no MoCA hardware (the core is clock-gated while off) |
 
 The analysis tools use the device kernel unpacked in the tivo-image repo
 (`mini/te4-21.11.1/kernel/{Image,kallsyms.txt}`, stock modules under
