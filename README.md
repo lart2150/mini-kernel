@@ -143,6 +143,7 @@ MIPS binutils (`apt install binutils-mips-linux-gnu`) and, for `ptype.sh`, `gdb-
 | `tools/dis_fn.sh dev\|ours <fn>` | disassemble one function from the device image or our vmlinux |
 | `mod/hello/` | smoke-test module |
 | `mod/probe/` | layout smoke test: prints task_struct / net_device / request_queue fields to compare with /proc, /sys |
+| `mod/spinor/` | raw **read-only** SPI NOR access via HIF_MSPI (no SPI/MTD in the kernel): `/proc/spinor` image, `/proc/spinor_info` regs + JEDEC/SR/SFDP. Mini: Spansion `01 40 14`, 1 MiB, identical to the /dev/mem boot-window dump |
 
 The analysis tools use the device kernel unpacked in the tivo-image repo
 (`mini/te4-21.11.1/kernel/{Image,kallsyms.txt}`, stock modules under
