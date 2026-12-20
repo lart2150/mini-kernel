@@ -9,3 +9,4 @@ Module.symvers
 *.pre-*
 build/
 tools/__pycache__/
+build-vm.log

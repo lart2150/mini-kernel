@@ -3,7 +3,7 @@
 # Usage: tools/dis_fn.sh dev|ours <function>
 cd "$(dirname "$0")/.."
 . ./env.sh
-K=${DEVK:-$HOME/tivo-image/roamio/te4-21.11.1/kernel}
+K=${DEVK:-$HOME/tivo-image/mini/te4-21.11.1/kernel}
 B=${VMDIR:-build/vm-$STBLINUX_TAG}
 which=$1; fn=$2
 if [ "$which" = dev ]; then MAP=$K/kallsyms.txt; else MAP=$B/System.map; fi

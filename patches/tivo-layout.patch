@@ -2,8 +2,9 @@ Pad struct request / struct request_queue to the TiVo device offsets (from the w
 offset diff, tools/offdiff.sh). The TiVo fields themselves are unknown; these are padding only.
 
 - request: +4 after deadline (timeout_list 188 -> 192; blk_rq_init, blk_add_timer, scsi/sg users)
-- request_queue: +96 after the nr_requests group (dma_drain_size 800 -> 896 and everything after:
-  tags, timeout, limits 912 -> 1008, flush_rq). TiVo splits the request limit / congestion thresholds
+- request_queue: +72 after the nr_requests group on the Mini (dma_drain_size 620 -> 692 and everything
+  after: tags, timeout, limits, flush_rq). The Roamio's pad is 96: it runs DEBUG_SPINLOCK (16-byte
+  spinlock_t), so the TiVo block evidently holds two locks / wait-queue heads (2 x 12 bytes). TiVo splits the request limit / congestion thresholds
   per direction there (device blk_queue_congestion_threshold reads 784/788, writes 792..804;
   queue_requests_{read,write}_* sysfs), so nr_congestion_on/off/nr_batching keep *our* offsets and
   must not be used from modules.
@@ -36,7 +37,7 @@ offset diff, tools/offdiff.sh). The TiVo fields themselves are unknown; these ar
  	unsigned int		nr_congestion_on;
  	unsigned int		nr_congestion_off;
  	unsigned int		nr_batching;
-+	unsigned char		tivo_pad0[96];	/* TiVo: per-direction limits/credits, 96 bytes */
++	unsigned char		tivo_pad0[72];	/* TiVo: per-direction limits/credits, 72 bytes (Mini) */
 
  	unsigned int		dma_drain_size;
  	void			*dma_drain_buffer;

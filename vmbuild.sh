@@ -8,7 +8,7 @@ set -e
 cd "$(dirname "$0")"
 REPO=$PWD
 . ./env.sh
-DEFCONFIG=${DEFCONFIG:-bcm7429b0_defconfig}
+DEFCONFIG=${DEFCONFIG:-bcm7344b0_defconfig}
 TAG=${1:-$STBLINUX_TAG}
 B=${VMDIR:-build/vm-$TAG}
 # re-extract when patches/fragment/symvers changed since this tree was made (or it predates stamps)
@@ -32,7 +32,7 @@ fi
 $DOCKER run --rm --user $(id -u):$(id -g) -e HOME=/tmp -v "$REPO":/kbuild "$IMAGE" bash -c "
   set -e; cd /kbuild/$B
   make -j\$(nproc) $DEFCONFIG >/dev/null
-  cat /kbuild/config/roamio_fragment.config >> .config
+  cat /kbuild/config/mini_fragment.config >> .config
   yes '' | make -j\$(nproc) oldconfig >/dev/null
   make -j\$(nproc) vmlinux > build.log 2>&1 || { grep -E 'error|Error' build.log | head -30; exit 1; }
   ls -l vmlinux System.map

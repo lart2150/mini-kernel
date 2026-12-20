@@ -9,7 +9,7 @@ REPO=$PWD
 Q=; [ "$1" = -q ] && { Q=1; shift; }
 TAG=${1:-$STBLINUX_TAG}
 B=${VMDIR:-build/vm-$TAG}
-DEVMOD=${DEVMOD:-$HOME/tivo-image/roamio/te4-21.11.1/unpacked/root/platform/lib/modules}
+DEVMOD=${DEVMOD:-$HOME/tivo-image/mini/te4-21.11.1/unpacked/root/platform/lib/modules}
 MODS="asix cdc-acm evdev fat ftdi_sio hid input-core loop nls_cp437 nls_iso8859-1 pegasus rtl8150 usbhid vfat"
 $DOCKER run --rm --user $(id -u):$(id -g) -e HOME=/tmp -v "$REPO":/kbuild "$IMAGE" bash -c "
   cd /kbuild/$B && make -j\$(nproc) KCFLAGS='$KCFLAGS' modules > modules.log 2>&1 || { grep -E 'error|Error' modules.log | head; exit 1; }" || exit 1

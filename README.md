@@ -1,32 +1,61 @@
-# roamio-kernel
+# mini-kernel
 
-Build environment for **out-of-tree loadable kernel modules** for the TiVo Roamio
-(kernel `3.3.8-2.5`, mipsel BMIPS5000, BCM7429). Sibling of
-[bolt-kernel](https://github.com/lart2150/bolt-kernel).
+Build environment for **out-of-tree loadable kernel modules** for the TiVo **Mini** (A93, TE4
+21.11.1; kernel `3.3.8-2.5`, mipsel BMIPS5000, BCM7344). Fork of
+[roamio-kernel](https://github.com/lart2150/roamio-kernel): the Mini kernel comes from the same TiVo
+build job (banner `#1 SMP Mon Mar 28 04:25:15 PDT 2022`, the Roamio's is 24 s later) and the same
+Broadcom base, but with its **own config**, which changes struct layout, so Roamio modules must not be
+loaded on a Mini or vice versa.
 
 ```
-vermagic = 3.3.8-2.5 SMP mod_unload BMIPS 32BIT
+vermagic = 3.3.8-2.5 SMP mod_unload BMIPS 32BIT      (same string as the Roamio)
 ```
 
-The device kernel has **no modversions** (no `__versions` in any stock module), so there is no
-CRC table to match; imports only have to resolve by name. Struct layout still has to match, and
-this tree is checked against the device kernel for that (see below).
+The device kernel has **no modversions**, so there is no CRC table to match; imports only have to
+resolve by name. Struct layout still has to match, and this tree is checked against the device
+kernel for that (see below).
 
 ## Status
 
 | Step | State |
 |---|---|
-| toolchain image, `prepare.sh`, `kbuild.sh mod/hello` | works under WSL (image ~5 min once, prepare ~6 s) |
-| `hello.ko` vermagic / ELF flags vs stock `cdc-acm.ko` | identical |
-| device export list (`symvers/Module.symvers.device`, 4171 vmlinux exports, CRC 0) | done |
-| stock-module export list (`symvers/Module.symvers.stock`, 1640 exports from 8 modules) | done |
-| `verify.py` static load check | done: all 29 stock TiVo modules, hello and our 14 rebuilds pass; 6 negative cases fail |
-| base release: 2.5 vs 3.3-3.3 (`vmbuild.sh <tag>` + function-size vote) | **2.5** (device agrees with 2.5 on 29 functions, 3.3-3.3 on 8) |
-| config fidelity, symbol level (`tools/symdiff.sh`) | done: device-only 1989 → 264, ours-only 4036 → 6 |
-| whole-kernel struct-offset diff (`tools/offdiff.sh`) | done: no struct clusters left |
-| code match of the 14 in-tree stock modules (`tools/stockcmp.sh`) | done: **99.62%**, 10 byte-identical |
-| whole-kernel functions with the device's size | **99.0%** |
-| load test on a Roamio | TODO |
+| device kernel = offline image | `mini/te4-21.11.1/kernel/Image` kallsyms (24,186) identical to the live `/proc/kallsyms` |
+| `symvers/` | 3798 vmlinux exports; 1441 stock-module exports (`bcm7418`, `usbnet`, `input-core`, `hid`, `fat`, …) |
+| config fidelity, symbol level (`tools/symdiff.sh`) | dev-only 126 / ours-only 5 (rest is TiVo source, as on the Roamio) |
+| whole-kernel functions with the device's size | **99.0%** (89.3% with the Roamio config) |
+| whole-kernel struct-offset diff (`tools/offdiff.sh`) | no clusters left (no delta under 4 KiB) |
+| code match of the 14 in-tree stock modules (`tools/stockcmp.sh`) | **99.61%**, 10 byte-identical (asix/pegasus/rtl8150: TiVo ioctl, as on the Roamio) |
+| load test on a Mini (`mod/hello`, `mod/probe`) | **works** 2026-12-20: insmod/rmmod rc 0; `probe` reads task_struct, net_device (eth0/moca0) and sda `request_queue` limits, all equal to /proc and /sys |
+
+## Mini vs Roamio
+
+From the Mini kallsyms vs the Roamio's and then `symdiff`/`offdiff`/`stockcmp` (config/mini_fragment.config):
+
+- **Release locking**: no `DEBUG_SPINLOCK`, `DEBUG_MUTEXES`, `DEBUG_KMEMLEAK`, `LOCKUP_DETECTOR`,
+  `DETECT_HUNG_TASK`, `TIMER_STATS`, `STACKTRACE`, `SCHEDSTATS`, `SCHED_DEBUG`, so `spinlock_t` is
+  4 bytes (16 on the Roamio) and `task_struct` differs.
+- **Memory**: no `HIGHMEM`, FLATMEM (`bcm7344b0_defconfig` has no `SPARSEMEM_MANUAL`).
+- **Built in**: Broadcom MoCA (`BRCM_MOCA`, `moca0`), `POSIX_MQUEUE`, `USB_SERIAL_GENERIC`.
+  **Absent**: fuse, ATA/AHCI, MMC/SDHCI, sr/cdrom, UDF, ISO9660, hidraw, crypto deflate/lzo, crc16/crc-itu-t.
+  **Module**: `usbnet` (built in on the Roamio).
+- **`request_queue` pad is 72 bytes** (96 on the Roamio): the TiVo block evidently holds two locks or
+  wait-queue heads, 12 bytes smaller each without `DEBUG_SPINLOCK`. The `scatterlist` and `request` pads
+  are the same.
+- **`arch_spin_unlock` is an ll/sc increment** of `serving_now` with `sync` in the `sc` delay slot and
+  one after, not stock `wmb; sh`. On the Roamio unlock is out of line (debug locks), so it never showed.
+  It is inlined into every module that unlocks, so `patches/tivo-spin-unlock-llsc.patch` reproduces it
+  (instruction- and register-identical: `evdev`, `loop`, `usbhid` etc. are byte-identical with it).
+
+Loading on the Mini (`ssh -p 2222 root@<mini>` lands in the OpenWrt chroot, host root at `/tivo`):
+OpenWrt's `insmod` wants `/lib/modules/<release>`, so use TiVo's busybox through the host root:
+
+```sh
+cat probe.ko | ssh -p 2222 root@mini 'cat > /tivo/var/tmp/probe.ko; chroot /tivo /sbin/insmod /var/tmp/probe.ko'
+ssh -p 2222 root@mini 'chroot /tivo /sbin/rmmod probe'
+```
+
+Everything below is inherited from roamio-kernel; read "Roamio" as "the device" unless a section
+says otherwise (its tables are the Roamio's numbers).
 
 ## Usage
 
@@ -34,11 +63,11 @@ Needs docker. The toolchain is built from source in the image, so the docker hos
 matter (only x86_64 has been tested).
 
 ```bash
-git clone --recurse-submodules --shallow-submodules https://github.com/lart2150/roamio-kernel.git
-cd roamio-kernel
+git clone --recurse-submodules --shallow-submodules https://github.com/lart2150/mini-kernel.git
+cd mini-kernel
 ./prepare.sh                     # once: builds the image (~5 min), configures, modules_prepare
 ./kbuild.sh mod/hello            # -> mod/hello/hello.ko
-./verify.py mod/hello/hello.ko   # WILL LOAD ON ROAMIO: YES
+./verify.py mod/hello/hello.ko   # WILL LOAD ON MINI: YES
 ```
 
 `verify.py` needs only python3 (it has its own ELF reader, `tools/kelf.py`). The device kernel has
@@ -91,11 +120,12 @@ MIPS binutils (`apt install binutils-mips-linux-gnu`) and, for `ptype.sh`, `gdb-
 | `stblinux/` | submodule: Broadcom stblinux-3.3 @ tag `stblinux-3.3-2.5` (kernel under `linux/`) |
 | `docker/Dockerfile` | CentOS 7 + GNU **gcc 4.8.3** / binutils 2.24, mipsel cross, built from source |
 | `env.sh` | image name, `CROSS_COMPILE`; uses `sudo docker` only if plain `docker` doesn't work |
-| `config/roamio_fragment.config` | appended to `bcm7429b0_defconfig`; derived by diffing the device kernel against our vmlinux |
+| `config/mini_fragment.config` | appended to `bcm7344b0_defconfig`; derived by diffing the device kernel against our vmlinux |
 | `patches/gcc48-from-3.3-3.3.patch` | the gcc-4.8 build fixes Broadcom shipped in 3.3-3.3 (`mm/page-funcs.S`, `brcmstb/memory.c` loop order); the device has the same `__clear_page_start` layout |
 | `patches/tivo-weak-llsc.patch` | BMIPS5000 selects `WEAK_REORDERING_BEYOND_LLSC` (`sync` around ll/sc), as on the device |
 | `patches/tivo-clear-bit-sync.patch` | `sync` after the `sc` in `clear_bit()`, as on the device |
-| `patches/tivo-layout.patch` | pads `scatterlist` (+4 at 0), `request` (+4 after `deadline`), `request_queue` (+96 after `nr_batching`) to the TiVo offsets |
+| `patches/tivo-layout.patch` | pads `scatterlist` (+4 at 0), `request` (+4 after `deadline`), `request_queue` (+72 after `nr_batching`; 96 on the Roamio) to the TiVo offsets |
+| `patches/tivo-spin-unlock-llsc.patch` | `arch_spin_unlock` as an ll/sc increment + 2 `sync`, as on the device |
 | `symvers/Module.symvers.device` | device vmlinux exports (names; CRC 0) from the kernel image's `__ksymtab` |
 | `symvers/Module.symvers.stock` | exports of the device's stock modules (`tools/stock_symvers.py`) |
 | `verify.py <ko> …` | static load check against the device (exit 0 = all pass) |
@@ -112,10 +142,11 @@ MIPS binutils (`apt install binutils-mips-linux-gnu`) and, for `ptype.sh`, `gdb-
 | `tools/ptype.sh <obj> 'struct x'` | field offsets from our tree (`-g` compile + gdb `ptype /o`) |
 | `tools/dis_fn.sh dev\|ours <fn>` | disassemble one function from the device image or our vmlinux |
 | `mod/hello/` | smoke-test module |
+| `mod/probe/` | layout smoke test: prints task_struct / net_device / request_queue fields to compare with /proc, /sys |
 
 The analysis tools use the device kernel unpacked in the tivo-image repo
-(`roamio/te4-21.11.1/kernel/{Image,kallsyms.txt}`, stock modules under
-`roamio/te4-21.11.1/unpacked/root/platform/lib/modules`) and its `tools/` (`sym_diff.py`,
+(`mini/te4-21.11.1/kernel/{Image,kallsyms.txt}`, stock modules under
+`mini/te4-21.11.1/unpacked/root/platform/lib/modules`) and its `tools/` (`sym_diff.py`,
 `roamio_symscore.py`, `mips_align_offset_diff.py`, `roamio_kextract.py`).
 
 ## Toolchain

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Will a .ko load on the TiVo Roamio (3.3.8-2.5, mipsel BMIPS5000)? Static go/no-go, no binutils.
+"""Will a .ko load on the TiVo Mini (A93, BCM7344) (3.3.8-2.5, mipsel BMIPS5000)? Static go/no-go, no binutils.
 
 The device kernel has no modversions, so there are no CRCs to match. Checked instead, following
 what the 3.3 loader (kernel/module.c, arch/mips/kernel/module.c) actually does:
@@ -178,7 +178,7 @@ def check(ko, devtable):
     for p in problems:
         print('PROBLEM:', p)
     ok = not problems
-    print('WILL LOAD ON ROAMIO:', 'YES' if ok else 'NO (fix the above)')
+    print('WILL LOAD ON MINI:', 'YES' if ok else 'NO (fix the above)')
     return ok
 
 

@@ -1,0 +1,43 @@
+arch_spin_unlock as on the TiVo 3.3.8-2.5 kernel: an atomic ll/sc increment of serving_now, sync in
+the sc delay slot plus one after, no leading wmb (device inode_permission, link_path_walk, ...).
+Only visible without DEBUG_SPINLOCK (the Roamio runs DEBUG_SPINLOCK, so unlock is out of line there).
+Inlined into modules, so they need it too.
+
+--- a/arch/mips/include/asm/spinlock.h
++++ b/arch/mips/include/asm/spinlock.h
+@@ -135,10 +135,31 @@ static inline void arch_spin_lock(arch_spinlock_t *lock)
+ 
+ static inline void arch_spin_unlock(arch_spinlock_t *lock)
+ {
+-	unsigned int serving_now = lock->h.serving_now + 1;
+-	wmb();
+-	lock->h.serving_now = (u16)serving_now;
+-	nudge_writes();
++	/*
++	 * TiVo: atomic ll/sc increment of serving_now instead of wmb + plain sh,
++	 * with a sync in the sc branch delay slot and one after (device inode_permission
++	 * et al.; BMIPS5000 workaround, like the clear_bit sync).
++	 */
++	unsigned int tmp, inc, mask;
++
++	__asm__ __volatile__(
++	"	.set	push		# arch_spin_unlock	\n"
++	"	.set	noreorder				\n"
++	"1:	ll	%[tmp], %[lock]				\n"
++	"	lui	%[mask], 0xffff				\n"
++	"	addiu	%[inc], %[tmp], 1			\n"
++	"	and	%[mask], %[mask], %[tmp]		\n"
++	"	andi	%[inc], %[inc], 0xffff			\n"
++	"	or	%[tmp], %[inc], %[mask]			\n"
++	"	sc	%[tmp], %[lock]				\n"
++	"	beqz	%[tmp], 1b				\n"
++	"	 sync						\n"
++	"	sync						\n"
++	"	.set	pop					\n"
++	: [lock] "+m" (lock->lock), [tmp] "=&r" (tmp), [mask] "=&r" (mask),
++	  [inc] "=&r" (inc)
++	:
++	: "memory");
+ }
+ 
+ static inline unsigned int arch_spin_trylock(arch_spinlock_t *lock)

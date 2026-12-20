@@ -14,5 +14,5 @@ static void __exit hello_exit(void)
 module_init(hello_init);
 module_exit(hello_exit);
 MODULE_LICENSE("GPL");
-MODULE_AUTHOR("roamio-re");
-MODULE_DESCRIPTION("TiVo Roamio kernel build-env smoke test");
+MODULE_AUTHOR("mini-re");
+MODULE_DESCRIPTION("TiVo Mini (A93, BCM7344) kernel build-env smoke test");
