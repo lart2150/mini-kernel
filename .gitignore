@@ -11,3 +11,5 @@ build/
 tools/__pycache__/
 build-vm.log
 tools/avrt/avrt
+# copied from stblinux by fetch-drivers.sh
+/mod/fuse/

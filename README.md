@@ -20,7 +20,7 @@ kernel for that (see below).
 | Step | State |
 |---|---|
 | device kernel = offline image | `mini/te4-21.11.1/kernel/Image` kallsyms (24,186) identical to the live `/proc/kallsyms` |
-| TE3 (20.7.4d) | same tree and same `.ko` files, all 11 `mod/` modules load and unload on a live TE3 Mini (2026-12-27); see [TE3](#te3-2074d) |
+| TE3 (20.7.4d) | same tree and same `.ko` files, all `mod/` modules load and unload on a live TE3 Mini (2026-12-27); see [TE3](#te3-2074d) |
 | `symvers/` | 3798 vmlinux exports; 1441 stock-module exports (1432 on TE3) (`bcm7418`, `usbnet`, `input-core`, `hid`, `fat`, …) |
 | config fidelity, symbol level (`tools/symdiff.sh`) | dev-only 126 / ours-only 5 (rest is TiVo source, as on the Roamio) |
 | whole-kernel functions with the device's size | **99.0%** (89.3% with the Roamio config) |
@@ -87,6 +87,61 @@ Consequences:
 - Don't hardcode kernel addresses or match on code bytes (`sys_ptrace` is 3 instructions on TE3, 2 on
   TE4); look symbols up with `kallsyms_lookup_name`, as everything in `mod/` does.
 - `symdiff.sh` and `offdiff.sh` take a TE3 kernel through `DEVKS=` / `DEVK=`.
+
+## Bus errors
+
+Reading an address with no register behind it gives a bus error, and the stock kernel panics on one ("Bus error induced panic").
+`mod/peek` catches the errors of its own reads through `board_be_handler`, a hook in `do_be()` that nothing else uses. Measured on
+the Minis (2026-12-27):
+
+- The error always comes late: the exception points a few instructions after the load, never at it.
+- About 1 in 600 goes to the **other CPU** (32 of 20,000 on .94). A first version of peek ignored that, and the Mini froze until the watchdog
+  reset it. So each word is now read under `stop_machine()`, and during the read the errors of both CPUs count as ours.
+- With that, 32,418 errors on each box with TiVo running: no crash, and the same values every time.
+- The bus arbiter keeps the address of the last error at 0x104000cc.
+
+## Crash traces
+
+The Mini's kernel saves nothing when it panics. The boot script asks `readpanic` for a log, but there is no code that writes one (the
+Bolt's kernel has it, and the log ends up in `/var/log/kernel`). RAM can't be used either: after a reset all of it reads as noise.
+`mod/crashlog` uses the 512-byte RAM of the always-on block (0x10408200), which keeps its contents until the power goes. The bootloader
+overwrites words 83-85, so those are left out.
+
+```sh
+insmod crashlog.ko            # must be loaded before the crash, so once per boot
+cat /proc/crashlog            # after the reboot and another insmod: the last crash
+echo clear > /proc/crashlog
+```
+
+It keeps about 1 KB of text: the panic message, reason, epc, ra, cause, process and call trace. A freeze that ends in a watchdog reset
+leaves nothing. `/var/log/kernel` tells which it was: `reset history=0x100, scratch=0xC0DE0100` is a panic, `history=0x40` the watchdog.
+
+Tested 2026-12-27 with crashes on purpose: a bus error (.45, TE3), `BUG()` and a NULL write inside a timer interrupt (.94, TE4). Each time the
+whole trace was there after the reboot. The last one, shortened:
+
+```
+crash at 2026-12-28 04:41:48 UTC, 607 s after boot
+Kernel panic - not syncing: Fatal exception
+Kernel bug detected[#1]:
+epc   : e29bf060 level3+0x60/0xd8 [mkcrash]
+Process insmod (pid: 12617)
+level3+0x60/0xd8 [mkcrash]
+level2+0x18/0x24 [mkcrash]
+mk_init+0x90/0xa4 [mkcrash]
+```
+
+## FUSE
+
+```sh
+./fetch-drivers.sh && ./kbuild.sh mod/fuse CONFIG_FUSE_FS=m      # unmodified stblinux source
+```
+
+Tested 2026-12-27 on .45 (TE3) with sshfs 3.7.2 from OpenWrt: 8 MB read and 16 MB write with matching md5, 4 readers at once, 300
+files, rename, symlink, chmod, append, truncate, running a program from the mount, unmount, rmmod, and the same again after a reload.
+
+OpenWrt's sshfs package depends on `kmod-fuse` for its own kernel, so `apk add` refuses. Unpack instead (`apk extract --allow-untrusted
+--destination /root/sshfs` on sshfs, libfuse3-3, glib2, libffi, libpcre2, libintl-full8 and their dependencies) and run it with
+`LD_LIBRARY_PATH=/root/sshfs/usr/lib:/root/sshfs/lib`.
 
 Everything below is inherited from roamio-kernel; read "Roamio" as "the device" unless a section
 says otherwise (its tables are the Roamio's numbers).
@@ -167,6 +222,7 @@ MIPS binutils (`apt install binutils-mips-linux-gnu`) and, for `ptype.sh`, `gdb-
 | `symvers/te3/Module.symvers.stock` | the same for TE3; read by `verify.py` only (modpost gets the TE4 list), and not part of the tree stamp |
 | `verify.py <ko> …` | static load check against the device (exit 0 = all pass) |
 | `tools/kelf.py` | minimal ELF32 LE reader used by `verify.py` / `stock_symvers.py` |
+| `fetch-drivers.sh` | copies the FUSE sources from the submodule into `mod/fuse/` |
 | `prepare.sh` | one-time: build image, apply `patches/`, configure, `modules_prepare` |
 | `kbuild.sh <dir>` | build a module dir against the prepared tree |
 | `vmbuild.sh [tag]` | full `vmlinux` of our config in `build/vm-<tag>/` (or `$VMDIR`), for diffing against the device |
@@ -182,7 +238,10 @@ MIPS binutils (`apt install binutils-mips-linux-gnu`) and, for `ptype.sh`, `gdb-
 | `mod/hello/` | smoke-test module |
 | `mod/probe/` | layout smoke test: prints task_struct / net_device / request_queue fields to compare with /proc, /sys |
 | `mod/spinor/` | raw **read-only** SPI NOR access via HIF_MSPI (no SPI/MTD in the kernel): `/proc/spinor` image, `/proc/spinor_info` regs + JEDEC/SR/SFDP. Mini: Spansion `01 40 14`, 1 MiB, identical to the /dev/mem boot-window dump |
-| `mod/peek/` | read-only register / kernel-memory peek: `echo "<phys> <nwords>" > /proc/peek` (0x10000000-0x10ffffff) or `echo "sym <name> <n>"`; `/proc/uarts` decodes UARTA/B/C, pinmux, UART router. **Reading an address with no register behind it takes the box down** (either release): check every word against `bchp_*.h` first. `10404000 4` includes the hole at `0x1040400c` and was followed by a kernel panic on TE3 |
+| `mod/peek/` | read-only register / kernel-memory peek: `echo "<phys> <nwords>" > /proc/peek` (hex; 0x10000000-0x10ffffff) or `echo "sym <name> <n>"`; `/proc/uarts` decodes UARTA/B/C, pinmux, UART router. A register that doesn't exist shows as `--------`; see [Bus errors](#bus-errors). A read that the bus never answers would still hang the box: a read just past BSCA's end (0x10406254) did that before, and has not been tried again. Reading can have side effects (FIFOs, clear-on-read) |
+| `mod/calllog/` | logs which process opens which file, runs which program and connects where, for the whole box, without stopping anyone as strace does. `echo on > /proc/calllog; cat /proc/calllog`, `echo off`. Filters by process, path and kind of call: see the top of the source. Same source as in bolt-kernel |
+| `mod/crashlog/` | keeps the crash trace across the reboot, see [Crash traces](#crash-traces) |
+| `mod/fuse/` | the kernel's own FUSE driver (sources copied by `fetch-drivers.sh`), see [FUSE](#fuse) |
 | `mod/ptrace/` | **restores ptrace(2)**: TiVo built `sys_ptrace` as `return -EPERM` (all other ptrace code is stock and intact); module = stock 3.3 `sys_ptrace`/`ptrace_attach`/`ptrace_traceme` on the kernel helpers (kallsyms), swapped into `sys_call_table[4026]`. strace (incl. `-p`, `-f`) and gdbserver work |
 | `mod/bsc/` | read-only I2C on the four BSC controllers: `echo "scan d" > /proc/bsc`, `"read d 70 00 4"`, `"rd b 50 16"`; BSCA (HDMI DDC, Nexus) needs `a!`. Mini: BSCD has the BCM3450 (@0x70, ID 0x3450); BSCA gives the TV/sink EDID @0x50; BSCB/BSCC unwired |
 | `mod/gpiowatch/` | read-only GPIO change logger: 10 ms sampling of all GIO/GIO_AON DATA+IODIR, `cat /proc/gpiowatch` (ring of changes + per-pin counts), `ignore=` TiVo pins (default 72 = Ethernet-activity pad) |

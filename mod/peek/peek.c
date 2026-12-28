@@ -7,6 +7,14 @@
  *
  * Reads only, except /proc/uarts, which flips LCR.DLAB for ~1 us (IRQs off) to read the divisor.
  * Beware read side effects on some registers (RX FIFOs, clear-on-read status).
+ *
+ * A word that can't be read shows as --------: a register that doesn't exist, or unmapped memory. Such a read ends in a bus
+ * error, on which the stock kernel panics ("Bus error induced panic"). do_be() first asks board_be_handler, which is unused on
+ * the Mini, so that is where we catch the errors of our own reads; anyone else's go on to the kernel. get_dbe() covers the
+ * precise ones (the exception points at our load), and for one that arrives later the handler just returns. All seen so far
+ * were late. About 1 in 600 went to the CPU that didn't do the read, so stop_machine() parks that one, and during a read we take
+ * the errors of both. Each word is read alone, with interrupts off and a sync after it, so an error in that window is ours.
+ * Not covered: a read that the bus never answers. That still hangs the CPU.
  */
 #include <linux/module.h>
 #include <linux/kernel.h>
@@ -19,6 +27,11 @@
 #include <linux/mutex.h>
 #include <linux/kallsyms.h>
 #include <linux/ctype.h>
+#include <linux/delay.h>
+#include <linux/sched.h>
+#include <linux/stop_machine.h>
+#include <asm/paccess.h>
+#include <asm/traps.h>
 
 #define REG_LO 0x10000000UL
 #define REG_HI 0x11000000UL
@@ -30,9 +43,54 @@ static unsigned int req_count = 0x18;
 static int req_is_sym;
 static char req_sym[KSYM_NAME_LEN];
 
+/* ---- reads that survive a bus error ---- */
+
+static int (**p_be_handler)(struct pt_regs *regs, int is_fixup);	/* board_be_handler: not exported */
+static struct { int on; atomic_t hits; unsigned long epc, cause; } guard;	/* the read in progress */
+static struct { unsigned precise, late; unsigned long epc, cause; } seen;	/* all errors so far, and the last one */
+
+static int on_bus_error(struct pt_regs *regs, int is_fixup)
+{
+	/* what do_be() does without a handler. The hits limit is for an error that keeps coming back */
+	if (!ACCESS_ONCE(guard.on) || atomic_inc_return(&guard.hits) > 100) return is_fixup ? MIPS_BE_FIXUP : MIPS_BE_FATAL;
+	guard.epc = regs->cp0_epc; guard.cause = regs->cp0_cause;
+	return is_fixup ? MIPS_BE_FIXUP : MIPS_BE_DISCARD;
+}
+
+struct word { void __iomem *p; u32 val; };
+static int read_stopped(void *arg)		/* interrupts are off, on both CPUs. 0, or -EIO for a bus error */
+{
+	struct word *w = arg;
+	int err;
+
+	w->val = 0;
+	atomic_set(&guard.hits, 0);
+	__sync();				/* anything still on its way is not ours */
+	ACCESS_ONCE(guard.on) = 1;
+	__sync();
+	err = get_dbe(w->val, (u32 __force *)w->p);
+	__sync();
+	udelay(2);
+	ACCESS_ONCE(guard.on) = 0;
+	__sync();
+	if (!atomic_read(&guard.hits)) return 0;
+	if (err) seen.precise++; else seen.late++;
+	seen.epc = guard.epc; seen.cause = guard.cause;
+	return -EIO;
+}
+
+static int read_word(void __iomem *p, u32 *val)
+{
+	struct word w = { .p = p };
+	int err = stop_machine(read_stopped, &w, NULL);
+	*val = w.val;
+	return err;
+}
+
 static int peek_show(struct seq_file *m, void *v)
 {
-	unsigned int i;
+	unsigned int i, bad = 0;
+	u32 w;
 	mutex_lock(&peek_mutex);
 	if (req_is_sym) {
 		unsigned long a = kallsyms_lookup_name(req_sym);
@@ -42,7 +100,8 @@ static int peek_show(struct seq_file *m, void *v)
 			seq_printf(m, "%s = %08lx\n", req_sym, a);
 			for (i = 0; i < req_count; i++) {
 				if (!(i & 3)) seq_printf(m, "%08lx:", a + 4 * i);
-				seq_printf(m, " %08x", ((u32 *)a)[i]);
+				if (probe_kernel_read(&w, (void *)(a + 4 * i), 4)) seq_puts(m, " --------");
+				else seq_printf(m, " %08x", w);
 				if ((i & 3) == 3 || i == req_count - 1) seq_putc(m, '\n');
 			}
 		}
@@ -53,10 +112,13 @@ static int peek_show(struct seq_file *m, void *v)
 		} else {
 			for (i = 0; i < req_count; i++) {
 				if (!(i & 3)) seq_printf(m, "%08lx:", req_addr + 4 * i);
-				seq_printf(m, " %08x", __raw_readl(p + 4 * i));
+				if (read_word(p + 4 * i, &w)) { seq_puts(m, " --------"); bad++; }
+				else seq_printf(m, " %08x", w);
 				if ((i & 3) == 3 || i == req_count - 1) seq_putc(m, '\n');
 			}
 			iounmap(p);
+			if (bad) seq_printf(m, "%u bus errors (since loading: %u precise, %u late; last epc %08lx cause %08lx)\n",
+					    bad, seen.precise, seen.late, seen.epc, seen.cause);
 		}
 	}
 	mutex_unlock(&peek_mutex);
@@ -153,7 +215,19 @@ static int uarts_show(struct seq_file *m, void *v)
 	return 0;
 }
 
-static int peek_open(struct inode *i, struct file *f) { return single_open(f, peek_show, NULL); }
+/* a full request is up to 11.8 KB of text. seq_file would start with 4 KB and call show again with a bigger buffer each time, which
+ * reads every register again: so hand it a buffer that is big enough (3.3 has no single_open_size) */
+static int peek_open(struct inode *i, struct file *f)
+{
+	char *buf = kmalloc(16384, GFP_KERNEL);
+	int rc;
+	if (!buf) return -ENOMEM;
+	rc = single_open(f, peek_show, NULL);
+	if (rc) { kfree(buf); return rc; }
+	((struct seq_file *)f->private_data)->buf = buf;
+	((struct seq_file *)f->private_data)->size = 16384;
+	return 0;
+}
 static int uarts_open(struct inode *i, struct file *f) { return single_open(f, uarts_show, NULL); }
 static const struct file_operations peek_fops = {
 	.owner = THIS_MODULE, .open = peek_open, .read = seq_read, .write = peek_write,
@@ -165,6 +239,12 @@ static const struct file_operations uarts_fops = {
 
 static int __init peek_init(void)
 {
+	p_be_handler = (void *)kallsyms_lookup_name("board_be_handler");
+	if (!p_be_handler || *p_be_handler) {
+		pr_err("peek: board_be_handler is %s: not loading\n", p_be_handler ? "in use" : "missing");
+		return -EBUSY;
+	}
+	*p_be_handler = on_bus_error;
 	proc_create("peek", 0600, NULL, &peek_fops);
 	proc_create("uarts", 0400, NULL, &uarts_fops);
 	return 0;
@@ -173,6 +253,8 @@ static void __exit peek_exit(void)
 {
 	remove_proc_entry("uarts", NULL);
 	remove_proc_entry("peek", NULL);
+	*p_be_handler = NULL;
+	synchronize_sched();		/* a CPU with a bus error of its own may still be in on_bus_error() */
 }
 module_init(peek_init);
 module_exit(peek_exit);
