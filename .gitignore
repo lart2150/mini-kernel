@@ -10,3 +10,4 @@ Module.symvers
 build/
 tools/__pycache__/
 build-vm.log
+tools/avrt/avrt

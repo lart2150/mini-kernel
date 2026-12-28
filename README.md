@@ -178,6 +178,7 @@ MIPS binutils (`apt install binutils-mips-linux-gnu`) and, for `ptype.sh`, `gdb-
 | `tools/cfgcheck.sh <.config>` | fragment lines that didn't survive `oldconfig` |
 | `tools/ptype.sh <obj> 'struct x'` | field offsets from our tree (`-g` compile + gdb `ptype /o`) |
 | `tools/dis_fn.sh dev\|ours <fn>` | disassemble one function from the device image or our vmlinux |
+| `tools/avrt/` | userland tool (freestanding MIPS, `build.sh`): talks to the crypto chip U5 on ttyS1. `avrt id` prints TSN + chip id, `avrt unlock FRAMES WAIT_US` replays a captured unlock and times it. Resets the chip, so run it only while nothing holds ttyS1 |
 | `mod/hello/` | smoke-test module |
 | `mod/probe/` | layout smoke test: prints task_struct / net_device / request_queue fields to compare with /proc, /sys |
 | `mod/spinor/` | raw **read-only** SPI NOR access via HIF_MSPI (no SPI/MTD in the kernel): `/proc/spinor` image, `/proc/spinor_info` regs + JEDEC/SR/SFDP. Mini: Spansion `01 40 14`, 1 MiB, identical to the /dev/mem boot-window dump |
