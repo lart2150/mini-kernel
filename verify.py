@@ -18,11 +18,13 @@ what the 3.3 loader (kernel/module.c, arch/mips/kernel/module.c) actually does:
     in another reserved section index (MIPS small common 0xff03 is what -fcommon gives after
     `ld -r`; the loader would use it as an index into the section table)
   - every non-weak import is exported by vmlinux, a stock module (load it first), or a sibling
-    module in the same directory (its Module.symvers); unresolved weak imports are allowed
+    module in the same directory (its Module.symvers); unresolved weak imports are allowed.
+    Checked for both TE4 21.11.1 and TE3 20.7.4d: same vmlinux exports, but TE3's stock modules
+    export less (no NEXUS_Cec_* in bcm7418)
   - GPL-only imports only from a GPL-compatible module
   - no export that vmlinux already exports ("exports duplicate symbol"); one a stock module exports
     means that stock module must not be loaded at the same time
-Usage: verify.py <module.ko> [more.ko ...]
+Usage: verify.py [--te3|--te4] <module.ko> [more.ko ...]     (default: must load on both)
 """
 import os, sys
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -39,7 +41,9 @@ LOADER_RELOCS = {0: 'NONE', 2: 'R_MIPS_32', 4: 'R_MIPS_26', 5: 'R_MIPS_HI16', 6:
 SHF_ALLOC, SHF_EXECINSTR, SHT_PROGBITS, SHN_ABS, SHN_COMMON = 0x2, 0x4, 1, 0xfff1, 0xfff2
 FPU_OPS = {0x11, 0x13, 0x31, 0x35, 0x39, 0x3d}   # COP1, COP1X, lwc1, ldc1, swc1, sdc1
 GPL_COMPAT = {'GPL', 'GPL v2', 'GPL and additional rights', 'Dual BSD/GPL', 'Dual MIT/GPL', 'Dual MPL/GPL'}
-SYMVERS = ('Module.symvers.device', 'Module.symvers.stock')
+# vmlinux exports are identical on TE3 and TE4; the stock modules' are not
+SYMVERS = {'TE4': ('Module.symvers.device', 'Module.symvers.stock'),
+           'TE3': ('Module.symvers.device', 'te3/Module.symvers.stock')}
 
 
 def load_symvers(path, table, skip_module=None):
@@ -50,9 +54,9 @@ def load_symvers(path, table, skip_module=None):
             table[p[1]] = (os.path.basename(p[2]), p[3].endswith('_GPL'))
 
 
-def device_table():
+def device_table(release):
     table = {}
-    for f in SYMVERS:
+    for f in SYMVERS[release]:
         path = os.path.join(HERE, 'symvers', f)
         if not os.path.exists(path):
             sys.exit('missing %s (regenerate: see README)' % path)
@@ -69,7 +73,9 @@ def fpu_insns(m):
     return n
 
 
-def check(ko, devtable):
+def check(ko, devtables):
+    """devtables: {release: export table}; every release given has to pass."""
+    devtable = {s: v for t in devtables.values() for s, v in t.items()}   # union, for owner/GPL lookups
     problems, notes = [], []
     m = Module(ko)
     name = os.path.basename(ko)[:-3]
@@ -118,9 +124,12 @@ def check(ko, devtable):
                         '(0xff03 = MIPS small common: compile with -fno-common): %s' % ' '.join(odd[:20]))
 
     table = dict(devtable)
+    sibtable = {}
     sib = os.path.join(os.path.dirname(os.path.abspath(ko)), 'Module.symvers')
     if os.path.exists(sib):
-        load_symvers(sib, table, skip_module=name)
+        load_symvers(sib, sibtable, skip_module=name)
+        for s, v in sibtable.items():
+            table.setdefault(s, v)
     und = m.undefined()
     imports = sorted({s.name for s in und})
     weak = {s.name for s in und if s.bind == STB_WEAK}
@@ -130,6 +139,12 @@ def check(ko, devtable):
     if missing:
         problems.append('%d import(s) not exported by vmlinux or any stock/sibling module: %s'
                         % (len(missing), ' '.join(missing[:20])))
+    fails = set()      # releases that lack an import another release has
+    for rel, t in devtables.items():
+        lacks = [s for s in imports if s in table and s not in t and s not in sibtable and s not in weak]
+        if lacks:
+            fails.add(rel)
+            problems.append('%d import(s) not exported on %s: %s' % (len(lacks), rel, ' '.join(lacks[:20])))
     if weak_unres:
         notes.append('weak import(s) nothing exports (allowed, resolve to 0): %s' % ' '.join(weak_unres[:20]))
     if gpl and lic not in GPL_COMPAT:
@@ -178,13 +193,23 @@ def check(ko, devtable):
     for p in problems:
         print('PROBLEM:', p)
     ok = not problems
-    print('WILL LOAD ON MINI:', 'YES' if ok else 'NO (fix the above)')
+    rels = '/'.join(sorted(devtables))
+    if ok:
+        print('WILL LOAD ON MINI: YES (%s)' % rels)
+    elif fails and len(problems) == len(fails) and len(fails) < len(devtables):
+        print('WILL LOAD ON MINI: only on %s, NO on %s'
+              % ('/'.join(sorted(set(devtables) - fails)), '/'.join(sorted(fails))))
+    else:
+        print('WILL LOAD ON MINI: NO (fix the above)')
     return ok
 
 
 if __name__ == '__main__':
-    if len(sys.argv) < 2:
+    args = sys.argv[1:]
+    want = [r for r in SYMVERS if '--' + r.lower() in args] or list(SYMVERS)
+    kos = [a for a in args if a not in ('--te3', '--te4')]
+    if not kos or any(k.startswith('-') for k in kos):
         sys.exit(__doc__)
-    devtable = device_table()
-    res = [check(k, devtable) for k in sys.argv[1:]]
+    devtables = {r: device_table(r) for r in want}
+    res = [check(k, devtables) for k in kos]
     sys.exit(0 if all(res) else 1)

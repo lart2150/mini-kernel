@@ -20,7 +20,8 @@ kernel for that (see below).
 | Step | State |
 |---|---|
 | device kernel = offline image | `mini/te4-21.11.1/kernel/Image` kallsyms (24,186) identical to the live `/proc/kallsyms` |
-| `symvers/` | 3798 vmlinux exports; 1441 stock-module exports (`bcm7418`, `usbnet`, `input-core`, `hid`, `fat`, …) |
+| TE3 (20.7.4d) | same tree and same `.ko` files, all 11 `mod/` modules load and unload on a live TE3 Mini (2026-12-27); see [TE3](#te3-2074d) |
+| `symvers/` | 3798 vmlinux exports; 1441 stock-module exports (1432 on TE3) (`bcm7418`, `usbnet`, `input-core`, `hid`, `fat`, …) |
 | config fidelity, symbol level (`tools/symdiff.sh`) | dev-only 126 / ours-only 5 (rest is TiVo source, as on the Roamio) |
 | whole-kernel functions with the device's size | **99.0%** (89.3% with the Roamio config) |
 | whole-kernel struct-offset diff (`tools/offdiff.sh`) | no clusters left (no delta under 4 KiB) |
@@ -54,6 +55,39 @@ cat probe.ko | ssh -p 2222 root@mini 'cat > /tivo/var/tmp/probe.ko; chroot /tivo
 ssh -p 2222 root@mini 'chroot /tivo /sbin/rmmod probe'
 ```
 
+## TE3 (20.7.4d)
+
+**Nothing in the build changes for TE3**: one tree, one set of `.ko` files for both. The TE3 kernel
+(`GZkernel-Gen08-A93` of `20.7.4d.RC15-A93-6`) was compared offline with the TE4 one, 2026-12-27:
+
+| | TE3 vs TE4 |
+|---|---|
+| banner | `3.3.8-2.5 (build@buildmaster99) (gcc version 4.8.3 (GCC) ) #1 SMP Fri Jun 8 10:17:24 PDT 2018` vs `build@jenkslave-client18`, Mar 28 2022 |
+| vermagic | same |
+| kallsyms, exports, initcalls, syscall table | identical by name (24,186 symbols, 3798 exports), at different addresses |
+| struct offsets (`mips_align_offset_diff.py`, TE3 vs our vmlinux) | no delta under 4 KiB, so config and `tivo-layout.patch` fit as they are |
+| code | all 12,238 functions have the same instructions once the guard loads below, `nop`s and addresses are ignored |
+| stock modules | `bcm7418.ko` has no `NEXUS_Cec_*` exports (9 functions) on TE3; the other export lists are the same |
+
+**Guard loads.** The TE3 kernel and its in-tree modules have a dummy `lw zero,0(reg)` in front of nearly
+every `jr`/`jalr reg` (16,542 of 17,011 in the kernel, or in the delay slot instead of a `nop`). TE4 has
+none. Nothing in stblinux-3.3-2.5 and no option of our gcc/binutils produces it; it looks like a CPU
+workaround in TiVo's 2018 compiler, but its purpose is unknown. We don't reproduce it: TiVo's own
+`bcm7418.ko` has none on TE3 either (0 of 91,351), and the TE4 kernel runs without it on the same SoC.
+
+**Live test** (.45 on TE3, 2026-12-27, the `.ko` files built for TE4): all 11 modules insmod and rmmod
+with no kernel errors. `probe` equals /proc and /sys; `spinor` reads an image identical to the 2026-12-20
+dump; `ptrace_on` gives a working `strace` and `strace -f -p`; `bsc` finds the BCM3450 @0x70; `gpiowatch`
+sees `ledblink`. `uartdump` was only run with an empty ring.
+
+Consequences:
+
+- `tools/stockcmp.sh` with `DEVMOD` pointed at the TE3 modules scores about 88%, not 99.6%. That is
+  the guard loads, not a config error.
+- Don't hardcode kernel addresses or match on code bytes (`sys_ptrace` is 3 instructions on TE3, 2 on
+  TE4); look symbols up with `kallsyms_lookup_name`, as everything in `mod/` does.
+- `symdiff.sh` and `offdiff.sh` take a TE3 kernel through `DEVKS=` / `DEVK=`.
+
 Everything below is inherited from roamio-kernel; read "Roamio" as "the device" unless a section
 says otherwise (its tables are the Roamio's numbers).
 
@@ -67,7 +101,7 @@ git clone --recurse-submodules --shallow-submodules https://github.com/lart2150/
 cd mini-kernel
 ./prepare.sh                     # once: builds the image (~5 min), configures, modules_prepare
 ./kbuild.sh mod/hello            # -> mod/hello/hello.ko
-./verify.py mod/hello/hello.ko   # WILL LOAD ON MINI: YES
+./verify.py mod/hello/hello.ko   # WILL LOAD ON MINI: YES (TE3/TE4)
 ```
 
 `verify.py` needs only python3 (it has its own ELF reader, `tools/kelf.py`). The device kernel has
@@ -92,6 +126,8 @@ no modversions, so instead of CRCs it checks:
   (its `Module.symvers`); unresolved *weak* imports are allowed, as in the loader. For stock-module
   imports it prints which module to load first, e.g.
   `needs input-core loaded first for: input_allocate_device …`
+- the imports resolve on **both** TE4 and TE3 (`--te4` / `--te3` checks just one); a module that
+  only one of them can load is reported as `only on TE4, NO on TE3` and exits 1
 - GPL-only imports only from a GPL-compatible license
 - no export that vmlinux already exports (the loader refuses "exports duplicate symbol"). A module
   exporting a stock module's symbols (e.g. our own `input-core.ko`) gets a note: it can't be loaded
@@ -127,7 +163,8 @@ MIPS binutils (`apt install binutils-mips-linux-gnu`) and, for `ptype.sh`, `gdb-
 | `patches/tivo-layout.patch` | pads `scatterlist` (+4 at 0), `request` (+4 after `deadline`), `request_queue` (+72 after `nr_batching`; 96 on the Roamio) to the TiVo offsets |
 | `patches/tivo-spin-unlock-llsc.patch` | `arch_spin_unlock` as an ll/sc increment + 2 `sync`, as on the device |
 | `symvers/Module.symvers.device` | device vmlinux exports (names; CRC 0) from the kernel image's `__ksymtab` |
-| `symvers/Module.symvers.stock` | exports of the device's stock modules (`tools/stock_symvers.py`) |
+| `symvers/Module.symvers.stock` | exports of the device's stock modules, TE4 (`tools/stock_symvers.py`) |
+| `symvers/te3/Module.symvers.stock` | the same for TE3; read by `verify.py` only (modpost gets the TE4 list), and not part of the tree stamp |
 | `verify.py <ko> …` | static load check against the device (exit 0 = all pass) |
 | `tools/kelf.py` | minimal ELF32 LE reader used by `verify.py` / `stock_symvers.py` |
 | `prepare.sh` | one-time: build image, apply `patches/`, configure, `modules_prepare` |
@@ -144,7 +181,7 @@ MIPS binutils (`apt install binutils-mips-linux-gnu`) and, for `ptype.sh`, `gdb-
 | `mod/hello/` | smoke-test module |
 | `mod/probe/` | layout smoke test: prints task_struct / net_device / request_queue fields to compare with /proc, /sys |
 | `mod/spinor/` | raw **read-only** SPI NOR access via HIF_MSPI (no SPI/MTD in the kernel): `/proc/spinor` image, `/proc/spinor_info` regs + JEDEC/SR/SFDP. Mini: Spansion `01 40 14`, 1 MiB, identical to the /dev/mem boot-window dump |
-| `mod/peek/` | read-only register / kernel-memory peek: `echo "<phys> <nwords>" > /proc/peek` (0x10000000-0x10ffffff) or `echo "sym <name> <n>"`; `/proc/uarts` decodes UARTA/B/C, pinmux, UART router |
+| `mod/peek/` | read-only register / kernel-memory peek: `echo "<phys> <nwords>" > /proc/peek` (0x10000000-0x10ffffff) or `echo "sym <name> <n>"`; `/proc/uarts` decodes UARTA/B/C, pinmux, UART router. **Reading an address with no register behind it takes the box down** (either release): check every word against `bchp_*.h` first. `10404000 4` includes the hole at `0x1040400c` and was followed by a kernel panic on TE3 |
 | `mod/ptrace/` | **restores ptrace(2)**: TiVo built `sys_ptrace` as `return -EPERM` (all other ptrace code is stock and intact); module = stock 3.3 `sys_ptrace`/`ptrace_attach`/`ptrace_traceme` on the kernel helpers (kallsyms), swapped into `sys_call_table[4026]`. strace (incl. `-p`, `-f`) and gdbserver work |
 | `mod/bsc/` | read-only I2C on the four BSC controllers: `echo "scan d" > /proc/bsc`, `"read d 70 00 4"`, `"rd b 50 16"`; BSCA (HDMI DDC, Nexus) needs `a!`. Mini: BSCD has the BCM3450 (@0x70, ID 0x3450); BSCA gives the TV/sink EDID @0x50; BSCB/BSCC unwired |
 | `mod/gpiowatch/` | read-only GPIO change logger: 10 ms sampling of all GIO/GIO_AON DATA+IODIR, `cat /proc/gpiowatch` (ring of changes + per-pin counts), `ignore=` TiVo pins (default 72 = Ethernet-activity pad) |
